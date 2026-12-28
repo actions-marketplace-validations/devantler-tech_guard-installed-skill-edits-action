@@ -8,7 +8,7 @@
 #   BASE_SHA, HEAD_SHA — required when SKILL_ROOT exists
 #   SKILL_ROOT — default .agents/skills
 #   PR_ACTOR, PR_HEAD_BRANCH — programmed-sync exemption (both required)
-#   SYNC_ACTOR — default botantler-1[bot]
+#   SYNC_ACTOR — space-separated exact logins, default "botantler-1[bot] botantler-2[bot]"
 #   SYNC_BRANCH — default deps/agent-skills-update
 #   CHANGED_PATHS — optional newline-delimited test seam (production uses git diff -z)
 set -euo pipefail
@@ -18,15 +18,21 @@ SKILL_ROOT="${SKILL_ROOT:-.agents/skills}"
 # without consulting the checkout (which may be sparse), before any tree lookup or comparison.
 # Parameter expansion also preserves whitespace and newlines in valid directory names.
 case "$SKILL_ROOT" in
-  /*) echo 'UNKNOWN: skill-root must be repository-relative' >&2; exit 2 ;;
+  /*)
+    echo 'UNKNOWN: skill-root must be repository-relative' >&2
+    exit 2
+    ;;
 esac
 root_remaining="$SKILL_ROOT"
 SKILL_ROOT=''
 while :; do
   root_component="${root_remaining%%/*}"
   case "$root_component" in
-    ''|.) ;;
-    ..) echo 'UNKNOWN: skill-root must not contain parent traversal' >&2; exit 2 ;;
+    '' | .) ;;
+    ..)
+      echo 'UNKNOWN: skill-root must not contain parent traversal' >&2
+      exit 2
+      ;;
     *) SKILL_ROOT="${SKILL_ROOT:+${SKILL_ROOT}/}${root_component}" ;;
   esac
   case "$root_remaining" in
@@ -34,7 +40,9 @@ while :; do
     *) break ;;
   esac
 done
-SYNC_ACTOR="${SYNC_ACTOR:-botantler-1[bot]}"
+SYNC_ACTOR="${SYNC_ACTOR:-botantler-1[bot] botantler-2[bot]}"
+# read -a splits on spaces without pathname expansion: `[bot]` is a glob character class.
+read -r -a SYNC_ACTORS <<<"${SYNC_ACTOR}"
 SYNC_BRANCH="${SYNC_BRANCH:-deps/agent-skills-update}"
 
 # `.` (or an empty value after normalisation) means the skill directories live at the
@@ -127,7 +135,11 @@ if [ -z "${BASE_SHA:-}" ] || [ -z "${HEAD_SHA:-}" ]; then
   exit 2
 fi
 
-if [ "${PR_ACTOR:-}" = "${SYNC_ACTOR}" ] && [ "${PR_HEAD_BRANCH:-}" = "${SYNC_BRANCH}" ]; then
+sync_actor=false
+for actor in ${SYNC_ACTORS[@]+"${SYNC_ACTORS[@]}"}; do
+  [ "${PR_ACTOR:-}" = "${actor}" ] && sync_actor=true
+done
+if [ "${sync_actor}" = true ] && [ "${PR_HEAD_BRANCH:-}" = "${SYNC_BRANCH}" ]; then
   echo "guard-installed-skill-edits: programmed sync (${PR_ACTOR} on ${PR_HEAD_BRANCH}); exempt"
   exit 0
 fi
@@ -199,8 +211,11 @@ provenance_repo() {
     return 0
   fi
   case "$tag" in
-    '!!str'|'!!null') : ;;
-    *) printf '%s\n' "__UNKNOWN__"; return 0 ;;
+    '!!str' | '!!null') : ;;
+    *)
+      printf '%s\n' "__UNKNOWN__"
+      return 0
+      ;;
   esac
   # No `null` case here: `// ""` above already maps YAML null to the empty string. Adding one
   # would only reclassify the QUOTED scalar `"null"`, which is a deliberate string value and
@@ -244,8 +259,8 @@ list_changed_paths() {
   # the base-only changes in. Provenance is still read from the BASE_SHA snapshot below.
   # 🔴 CONSUME THE -z OUTPUT AS-IS. Translating NUL to newline splits a Git-valid path that
   # CONTAINS a newline into two records: the first has no directory component below the root
-  # and the second has lost the root prefix, so BOTH are ignored and an edit to a provenanced
-  # skill exits 0. NUL is the one delimiter that cannot occur inside a path.
+  # and the second has lost the root prefix, so BOTH are ignored and an edit to a skill
+  # with provenance exits 0. NUL is the one delimiter that cannot occur inside a path.
   # `--literal-pathspecs`: a root beginning with `:` — a directory literally named `:magic` —
   # is otherwise read as PATHSPEC MAGIC rather than a path, so the diff comes back EMPTY and
   # SUCCESSFUL and the guard exits 0 without examining a single edit. An empty diff and "nothing
